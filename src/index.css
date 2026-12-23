@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fredoka", ui-rounded, system-ui, sans-serif;
+  --font-sans: "Nunito", ui-sans-serif, system-ui, sans-serif;
+  --color-ayaa-sky: #a9e0fa;
+  --color-ayaa-sky-soft: #e6f6ff;
+  --color-ayaa-pink: #ff5fa2;
+  --color-ayaa-pink-dark: #e84388;
+  --color-ayaa-pink-soft: #fff0f7;
+  --color-ayaa-lavender: #7b7fd6;
+  --color-ayaa-ink: #4b2d52;
+  --color-ayaa-muted: #7a6080;
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color: #4b2d52;
+  background: linear-gradient(180deg, #b2e6fc 0%, #e7f6ff 180px, #fff7fb 420px, #fff2f8 100%);
+  min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Cute subtle pastel polka/bunny-dot backdrop using pure CSS */
+.ayaa-sky-pattern {
+  background-color: #a9e2fb;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.55) 2px, transparent 2.5px),
+    radial-gradient(rgba(255, 255, 255, 0.35) 1.5px, transparent 2px);
+  background-size: 36px 36px;
+  background-position: 0 0, 18px 18px;
+}
+
+/* Custom cute range slider with filled pink track */
+input[type="range"].ayaa-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 10px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #ff6ba8 0%,
+    #ff6ba8 var(--range-pct, 50%),
+    #f5d6e6 var(--range-pct, 50%),
+    #f5d6e6 100%
+  );
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].ayaa-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 3px solid #ff5fa2;
+  box-shadow: 0 2px 6px rgba(255, 95, 162, 0.35);
+  transition: transform 0.15s ease;
+}
+
+input[type="range"].ayaa-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+}
+
+input[type="range"].ayaa-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 3px solid #ff5fa2;
+  box-shadow: 0 2px 6px rgba(255, 95, 162, 0.35);
+  transition: transform 0.15s ease;
+}
+
+/* Cute soft text outline for display title matching the mockup */
+.ayaa-title-outline {
+  font-family: var(--font-display);
+  color: #ff6ba8;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 6px #ffffff;
+  text-shadow: 0 4px 10px rgba(123, 127, 214, 0.28);
+}
+
+.ayaa-subtitle-outline {
+  font-family: var(--font-display);
+  color: #7279d8;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 5px #ffffff;
+  text-shadow: 0 3px 8px rgba(123, 127, 214, 0.24);
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Checkerboard preview backdrop for transparent assets in Admin Panel */
+.ayaa-checker {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #f0f4f8 25%, transparent 25%),
+    linear-gradient(-45deg, #f0f4f8 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #f0f4f8 75%),
+    linear-gradient(-45deg, transparent 75%, #f0f4f8 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Ayaa Store Testimoni Maker",
+  "description": "Editor frame testimoni otomatis dengan batch processing untuk Ayaa Store. Proses langsung di browser untuk menjaga privasi screenshot customer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
