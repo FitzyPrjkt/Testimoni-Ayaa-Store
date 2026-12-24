@@ -56,6 +56,8 @@ export interface UploadedPhoto {
   size: number;
   type: string;
   url: string;
+  /** Original File handle kept in memory so Canvas can retry decoding if a blob URL fails on mobile */
+  file?: File;
   /** True only for the removable starter sample screenshot */
   isSample?: boolean;
   /** Whether this photo's URL should be revoked on cleanup */

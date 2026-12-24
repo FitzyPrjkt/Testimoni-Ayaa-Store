@@ -3,9 +3,10 @@ import {
   CheckCircle2,
   Download,
   Eye,
-  FolderArchive,
+  Images,
   PencilLine,
   RotateCcw,
+  Share2,
   Trash2,
   ZoomIn,
 } from 'lucide-react';
@@ -20,7 +21,7 @@ import type {
   ToolMode,
   UploadedPhoto,
 } from '../types/editor';
-import { drawTestimoniComposition, loadImage } from '../utils/canvasRenderer';
+import { drawTestimoniComposition, loadDrawableScreenshot, loadImage } from '../utils/canvasRenderer';
 import { clamp } from '../utils/geometry';
 
 interface PreviewPanelProps {
@@ -39,10 +40,14 @@ interface PreviewPanelProps {
   exportFormat: ExportFormat;
   onExportFormatChange: (fmt: ExportFormat) => void;
   results: ProcessedResult[];
-  isZipping: boolean;
-  zipProgress: number;
+  isSavingAll: boolean;
+  saveProgressCurrent: number;
+  saveProgressTotal: number;
+  canShareAll: boolean;
   onDownloadSingle: () => void;
-  onDownloadAllZip: () => void;
+  onDownloadAllDirect: () => void;
+  onShareAll: () => void;
+  onDownloadResult: (photoId: string) => void;
   onReeditSelected: () => void;
   onResetWorkspace: () => void;
   onOpenCompare: (photoId: string) => void;
@@ -66,10 +71,14 @@ export function PreviewPanel({
   exportFormat,
   onExportFormatChange,
   results,
-  isZipping,
-  zipProgress,
+  isSavingAll,
+  saveProgressCurrent,
+  saveProgressTotal,
+  canShareAll,
   onDownloadSingle,
-  onDownloadAllZip,
+  onDownloadAllDirect,
+  onShareAll,
+  onDownloadResult,
   onReeditSelected,
   onResetWorkspace,
   onOpenCompare,
@@ -95,14 +104,16 @@ export function PreviewPanel({
     if (!canvas || previewTab !== 'edited') return;
 
     const render = async () => {
+      let ssLoaded: Awaited<ReturnType<typeof loadDrawableScreenshot>> | null = null;
       try {
         setRenderError(null);
-        const [screenshot, frame, watermark, ornament] = await Promise.all([
-          selectedPhoto ? loadImage(selectedPhoto.url) : Promise.resolve(null),
+        const [loadedSs, frame, watermark, ornament] = await Promise.all([
+          selectedPhoto ? loadDrawableScreenshot(selectedPhoto.url, selectedPhoto.file) : Promise.resolve(null),
           template.frameUrl ? loadImage(template.frameUrl).catch(() => null) : Promise.resolve(null),
           template.watermarkUrl ? loadImage(template.watermarkUrl).catch(() => null) : Promise.resolve(null),
           template.ornamentUrl ? loadImage(template.ornamentUrl).catch(() => null) : Promise.resolve(null),
         ]);
+        ssLoaded = loadedSs;
         if (cancelled) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
@@ -110,7 +121,7 @@ export function PreviewPanel({
         drawTestimoniComposition(
           ctx,
           template,
-          { screenshot, frame, watermark, ornament },
+          { screenshot: ssLoaded?.drawable ?? null, frame, watermark, ornament },
           {
             ...activeAdjustment,
             watermarkOverride: activeWatermark,
@@ -123,6 +134,10 @@ export function PreviewPanel({
       } catch (err) {
         if (!cancelled) {
           setRenderError(err instanceof Error ? err.message : 'Gagal menampilkan preview.');
+        }
+      } finally {
+        if (ssLoaded?.shouldClose && typeof ImageBitmap !== 'undefined' && ssLoaded.drawable instanceof ImageBitmap) {
+          ssLoaded.drawable.close();
         }
       }
     };
@@ -327,15 +342,17 @@ export function PreviewPanel({
 
           <button
             type="button"
-            onClick={onDownloadAllZip}
-            disabled={results.length === 0 || isZipping || isProcessing}
+            onClick={onDownloadAllDirect}
+            disabled={results.length === 0 || isSavingAll || isProcessing}
             className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#ff5fa2] px-3 py-2.5 text-xs font-extrabold text-white shadow-[0_4px_0_#d83278] transition-all hover:brightness-105 active:translate-y-0.5 active:shadow-[0_1px_0_#d83278] disabled:cursor-not-allowed disabled:opacity-50 disabled:shadow-none focus-visible:outline-2 focus-visible:outline-[#5b3154] cursor-pointer whitespace-nowrap sm:text-[13px]"
           >
-            <FolderArchive className="h-4 w-4" aria-hidden="true" />
+            <Images className="h-4 w-4" aria-hidden="true" />
             <span>
-              {isZipping
-                ? `Mengemas ${zipProgress}%...`
-                : 'Download Semua (ZIP)'}
+              {isSavingAll
+                ? `Menyimpan ${saveProgressCurrent}/${saveProgressTotal}...`
+                : results.length > 0
+                  ? `Download Semua (${results.length})`
+                  : 'Download Semua'}
             </span>
           </button>
 
@@ -349,6 +366,26 @@ export function PreviewPanel({
             <span>Edit Ulang</span>
           </button>
         </div>
+
+        {/* Optional native Share-to-Gallery shortcut on supported mobile browsers + quiet permission tip */}
+        {results.length > 0 && (
+          <div className="mt-3 flex flex-col items-center justify-between gap-2 rounded-2xl bg-[#fff6fa] px-3 py-2 text-center sm:flex-row sm:text-left">
+            <p className="text-[11px] font-semibold leading-snug text-[#7c5376]">
+              Gambar langsung disimpan satu per satu (bukan ZIP) sebagai {exportFormat === 'jpeg' ? 'JPG' : 'PNG'}. Jika muncul izin download beberapa file, pilih <strong className="text-[#b83272]">Izinkan</strong>.
+            </p>
+            {canShareAll && (
+              <button
+                type="button"
+                onClick={onShareAll}
+                disabled={isSavingAll || isProcessing}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[#f0bdd5] bg-white px-3 py-1.5 text-xs font-bold text-[#b83873] hover:bg-[#ffedf5] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-[#ff5fa2] cursor-pointer whitespace-nowrap"
+              >
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Simpan via Bagikan</span>
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Results Gallery Card ("Hasil Testimoni") matching mockup */}
@@ -420,7 +457,15 @@ export function PreviewPanel({
                   <span className="truncate text-[11px] font-bold text-[#5e3859] tabular-nums">
                     #{String(index + 1).padStart(3, '0')}
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onDownloadResult(res.photoId)}
+                      aria-label={`Download hasil ${index + 1}`}
+                      className="rounded-lg p-1 text-[#d63e80] hover:bg-[#ffedf5] cursor-pointer"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onOpenCompare(res.photoId)}

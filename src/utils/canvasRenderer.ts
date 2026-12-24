@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type {
   ExportFormat,
   PhotoAdjustment,
@@ -12,25 +11,105 @@ import {
   getCutoutPixelRect,
 } from './geometry';
 
+export type DrawableImage = HTMLImageElement | ImageBitmap;
+
 const imageCache = new Map<string, Promise<HTMLImageElement>>();
+
+function isCrossOriginHttpUrl(url: string): boolean {
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return false;
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function getDrawableSize(img: DrawableImage): { width: number; height: number } {
+  if (img instanceof HTMLImageElement) {
+    return {
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+    };
+  }
+  return { width: img.width, height: img.height };
+}
+
+function loadImageElement(url: string, useCors: boolean): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    if (useCors) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      if ((img.naturalWidth || img.width) > 0 && (img.naturalHeight || img.height) > 0) {
+        resolve(img);
+      } else {
+        reject(new Error(`Ukuran gambar tidak valid: ${url}`));
+      }
+    };
+    img.onerror = () => {
+      reject(new Error(`Gagal memuat gambar: ${url}`));
+    };
+    img.src = url;
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Gagal membaca file gambar'));
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file gambar'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function loadImage(url: string): Promise<HTMLImageElement> {
   const existing = imageCache.get(url);
   if (existing) return existing;
 
-  const promise = new Promise<HTMLImageElement>((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => {
-      imageCache.delete(url);
-      reject(new Error(`Gagal memuat gambar: ${url}`));
-    };
-    img.src = url;
+  const useCors = isCrossOriginHttpUrl(url);
+  const promise = loadImageElement(url, useCors).catch((err) => {
+    imageCache.delete(url);
+    throw err;
   });
 
   imageCache.set(url, promise);
   return promise;
+}
+
+/**
+ * Robust screenshot decoder for mobile browsers (Android Chrome / WebView / iOS):
+ * 1. Loads cached HTMLImageElement without crossOrigin on blob:/data:/same-origin URLs.
+ * 2. If blob URL loading fails, falls back to createImageBitmap(file).
+ * 3. Finally falls back to FileReader Data URL (bypasses blob URL eviction).
+ */
+export async function loadDrawableScreenshot(
+  url: string,
+  fallbackFile?: File
+): Promise<{ drawable: DrawableImage; shouldClose: boolean }> {
+  try {
+    const img = await loadImage(url);
+    return { drawable: img, shouldClose: false };
+  } catch (firstErr) {
+    if (!fallbackFile) throw firstErr;
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(fallbackFile);
+        return { drawable: bitmap, shouldClose: true };
+      } catch {
+        // Continue to FileReader fallback
+      }
+    }
+
+    const dataUrl = await readFileAsDataUrl(fallbackFile);
+    const img = await loadImageElement(dataUrl, false);
+    return { drawable: img, shouldClose: false };
+  }
 }
 
 export function evictCachedImage(url: string | null | undefined): void {
@@ -69,10 +148,10 @@ export function drawTestimoniComposition(
   ctx: CanvasRenderingContext2D,
   template: TemplateConfig,
   assets: {
-    screenshot: HTMLImageElement | null;
-    frame: HTMLImageElement | null;
-    watermark: HTMLImageElement | null;
-    ornament: HTMLImageElement | null;
+    screenshot: DrawableImage | null;
+    frame: DrawableImage | null;
+    watermark: DrawableImage | null;
+    ornament: DrawableImage | null;
   },
   adjustment: PhotoAdjustment,
   options?: DrawOptions
@@ -102,9 +181,10 @@ export function drawTestimoniComposition(
     ctx.fillStyle = template.cutoutBgColor || '#eef8ff';
     ctx.fillRect(cutoutRect.x, cutoutRect.y, cutoutRect.width, cutoutRect.height);
 
+    const ssSize = getDrawableSize(assets.screenshot);
     const drawRect = computeScreenshotDrawRect(
-      assets.screenshot.naturalWidth,
-      assets.screenshot.naturalHeight,
+      ssSize.width,
+      ssSize.height,
       cutoutRect,
       adjustment.fitMode,
       adjustment.zoom,
@@ -149,9 +229,10 @@ export function drawTestimoniComposition(
 
   // 4. Optional extra ornament / logo sticker uploaded by admin
   if (assets.ornament) {
+    const ornSize = getDrawableSize(assets.ornament);
     const ornRect = computeOverlayDrawRect(
-      assets.ornament.naturalWidth,
-      assets.ornament.naturalHeight,
+      ornSize.width,
+      ornSize.height,
       template.ornament,
       cutoutRect,
       W,
@@ -168,9 +249,10 @@ export function drawTestimoniComposition(
   // 5. Original Ayaa Store Watermark ("ayaa's proof" / "Trusted since 2022")
   const wmTransform = adjustment.watermarkOverride ?? template.watermark;
   if (assets.watermark) {
+    const wmSize = getDrawableSize(assets.watermark);
     const wmRect = computeOverlayDrawRect(
-      assets.watermark.naturalWidth,
-      assets.watermark.naturalHeight,
+      wmSize.width,
+      wmSize.height,
       wmTransform,
       cutoutRect,
       W,
@@ -207,47 +289,54 @@ export async function renderTestimoniBlob(
   template: TemplateConfig,
   screenshotUrl: string,
   adjustment: PhotoAdjustment,
-  format: ExportFormat
+  format: ExportFormat,
+  fallbackFile?: File
 ): Promise<{ blob: Blob; width: number; height: number }> {
-  const [screenshot, frame, watermark, ornament] = await Promise.all([
-    loadImage(screenshotUrl),
+  const [ssLoaded, frame, watermark, ornament] = await Promise.all([
+    loadDrawableScreenshot(screenshotUrl, fallbackFile),
     template.frameUrl ? loadImage(template.frameUrl).catch(() => null) : Promise.resolve(null),
     template.watermarkUrl ? loadImage(template.watermarkUrl).catch(() => null) : Promise.resolve(null),
     template.ornamentUrl ? loadImage(template.ornamentUrl).catch(() => null) : Promise.resolve(null),
   ]);
 
-  const canvas = document.createElement('canvas');
-  canvas.width = template.canvasWidth;
-  canvas.height = template.canvasHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Browser tidak mendukung Canvas 2D');
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = template.canvasWidth;
+    canvas.height = template.canvasHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Browser tidak mendukung Canvas 2D');
 
-  drawTestimoniComposition(
-    ctx,
-    template,
-    { screenshot, frame, watermark, ornament },
-    adjustment
-  );
-
-  const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
-  const quality = format === 'jpeg' ? 0.95 : undefined;
-
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => {
-        if (b) resolve(b);
-        else reject(new Error('Gagal membuat file gambar'));
-      },
-      mime,
-      quality
+    drawTestimoniComposition(
+      ctx,
+      template,
+      { screenshot: ssLoaded.drawable, frame, watermark, ornament },
+      adjustment
     );
-  });
 
-  return {
-    blob,
-    width: canvas.width,
-    height: canvas.height,
-  };
+    const mime = format === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const quality = format === 'jpeg' ? 0.95 : undefined;
+
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => {
+          if (b) resolve(b);
+          else reject(new Error('Gagal membuat file gambar'));
+        },
+        mime,
+        quality
+      );
+    });
+
+    return {
+      blob,
+      width: canvas.width,
+      height: canvas.height,
+    };
+  } finally {
+    if (ssLoaded.shouldClose && typeof ImageBitmap !== 'undefined' && ssLoaded.drawable instanceof ImageBitmap) {
+      ssLoaded.drawable.close();
+    }
+  }
 }
 
 /**
@@ -341,36 +430,79 @@ export function downloadBlob(blob: Blob, filename: string): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  // Keep Object URL alive long enough for Android Download Manager to read it
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-export async function downloadAllAsZip(
+/**
+ * Downloads every processed testimonial image directly one by one (PNG/JPG, no ZIP)
+ * with a short delay between triggers so mobile browsers save each file into Downloads/Gallery.
+ */
+export async function downloadAllDirectly(
   results: ProcessedResult[],
   format: ExportFormat,
-  onProgress?: (pct: number) => void
-): Promise<string> {
-  const zip = new JSZip();
-  results.forEach((res, idx) => {
-    const filename = formatProofFilename(idx + 1, res.format || format);
-    zip.file(filename, res.blob);
-  });
-
-  const zipBlob = await zip.generateAsync(
-    {
-      type: 'blob',
-      compression: 'DEFLATE',
-      compressionOptions: { level: 3 },
-    },
-    (metadata) => {
-      onProgress?.(Math.round(metadata.percent));
+  onProgress?: (current: number, total: number) => void
+): Promise<number> {
+  const total = results.length;
+  for (let i = 0; i < total; i += 1) {
+    const res = results[i];
+    const filename = formatProofFilename(i + 1, res.format || format);
+    downloadBlob(res.blob, filename);
+    onProgress?.(i + 1, total);
+    if (i < total - 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 420));
     }
-  );
+  }
+  return total;
+}
 
-  const dateStamp = new Date().toISOString().slice(0, 10);
-  const zipName = `Ayaa-Store-Testimoni-${dateStamp}.zip`;
-  downloadBlob(zipBlob, zipName);
-  return zipName;
+function resultsToFiles(results: ProcessedResult[], format: ExportFormat): File[] {
+  return results.map((res, idx) => {
+    const targetFormat = res.format || format;
+    const filename = formatProofFilename(idx + 1, targetFormat);
+    const mime = targetFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+    return new File([res.blob], filename, { type: mime });
+  });
+}
+
+export function canShareFiles(results: ProcessedResult[], format: ExportFormat): boolean {
+  if (results.length === 0) return false;
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+    return false;
+  }
+  try {
+    const sampleFiles = resultsToFiles(results.slice(0, 1), format);
+    return navigator.canShare({ files: sampleFiles });
+  } catch {
+    return false;
+  }
+}
+
+export async function shareAllImages(
+  results: ProcessedResult[],
+  format: ExportFormat
+): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  const files = resultsToFiles(results, format);
+  if (typeof navigator.canShare === 'function' && !navigator.canShare({ files })) {
+    return 'unsupported';
+  }
+  try {
+    await navigator.share({
+      files,
+      title: 'Ayaa Store Testimoni',
+    });
+    return 'shared';
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return 'cancelled';
+    }
+    throw err;
+  }
 }

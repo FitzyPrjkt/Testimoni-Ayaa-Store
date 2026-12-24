@@ -17,10 +17,12 @@ import type {
   UploadedPhoto,
 } from './types/editor';
 import {
-  downloadAllAsZip,
+  canShareFiles,
+  downloadAllDirectly,
   downloadBlob,
   evictCachedImage,
   renderTestimoniBlob,
+  shareAllImages,
 } from './utils/canvasRenderer';
 import {
   DEFAULT_TEMPLATE_CONFIG,
@@ -74,8 +76,9 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressCurrent, setProgressCurrent] = useState(0);
   const [progressTotal, setProgressTotal] = useState(0);
-  const [isZipping, setIsZipping] = useState(false);
-  const [zipProgress, setZipProgress] = useState(0);
+  const [isSavingAll, setIsSavingAll] = useState(false);
+  const [saveProgressCurrent, setSaveProgressCurrent] = useState(0);
+  const [saveProgressTotal, setSaveProgressTotal] = useState(0);
 
   const [adminOpen, setAdminOpen] = useState(false);
   const [comparePhotoId, setComparePhotoId] = useState<string | null>(null);
@@ -141,6 +144,7 @@ export default function App() {
           size: file.size,
           type: file.type || 'image/png',
           url: URL.createObjectURL(file),
+          file,
           isSample: false,
           revokeOnRemove: true,
           adjustment: {
@@ -325,45 +329,62 @@ export default function App() {
     setProgressTotal(photos.length);
     setProgressCurrent(0);
 
-    // Clear old generated Object URLs
-    results.forEach((r) => URL.revokeObjectURL(r.outputUrl));
+    const oldResults = results;
     const nextResults: ProcessedResult[] = [];
+    const failedNames: string[] = [];
 
     try {
       for (let i = 0; i < photos.length; i += 1) {
         const photo = photos[i];
-        const { blob, width, height } = await renderTestimoniBlob(
-          template,
-          photo.url,
-          photo.adjustment,
-          exportFormat
-        );
-        const outputUrl = URL.createObjectURL(blob);
-        nextResults.push({
-          photoId: photo.id,
-          sourceName: photo.name,
-          originalUrl: photo.url,
-          outputUrl,
-          blob,
-          format: exportFormat,
-          width,
-          height,
-          processedAt: Date.now(),
-          adjustmentSnapshot: {
-            ...photo.adjustment,
-            watermarkOverride: photo.adjustment.watermarkOverride
-              ? { ...photo.adjustment.watermarkOverride }
-              : undefined,
-          },
-        });
+        try {
+          const { blob, width, height } = await renderTestimoniBlob(
+            template,
+            photo.url,
+            photo.adjustment,
+            exportFormat,
+            photo.file
+          );
+          const outputUrl = URL.createObjectURL(blob);
+          nextResults.push({
+            photoId: photo.id,
+            sourceName: photo.name,
+            originalUrl: photo.url,
+            outputUrl,
+            blob,
+            format: exportFormat,
+            width,
+            height,
+            processedAt: Date.now(),
+            adjustmentSnapshot: {
+              ...photo.adjustment,
+              watermarkOverride: photo.adjustment.watermarkOverride
+                ? { ...photo.adjustment.watermarkOverride }
+                : undefined,
+            },
+          });
+          setResults([...nextResults]);
+        } catch {
+          failedNames.push(photo.name);
+        }
         setProgressCurrent(i + 1);
-        setResults([...nextResults]);
         // Yield briefly to keep UI responsive during large mobile batches
         await new Promise((r) => window.setTimeout(r, 20));
       }
-      showToast(`${nextResults.length} testimoni selesai diproses!`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Terjadi kesalahan saat memproses foto.');
+
+      if (nextResults.length > 0) {
+        // Safely revoke previous batch Object URLs only after new valid ones replace them
+        oldResults.forEach((r) => URL.revokeObjectURL(r.outputUrl));
+      }
+
+      if (failedNames.length > 0 && nextResults.length > 0) {
+        showToast(
+          `${nextResults.length} selesai, ${failedNames.length} gagal dimuat (${failedNames[0]})`
+        );
+      } else if (failedNames.length > 0 && nextResults.length === 0) {
+        showToast(`Gagal memuat gambar (${failedNames[0]}). Pastikan file berformat JPG/PNG/WEBP.`);
+      } else {
+        showToast(`${nextResults.length} testimoni selesai diproses!`);
+      }
     } finally {
       setIsProcessing(false);
     }
@@ -384,7 +405,8 @@ export default function App() {
           template,
           selectedPhoto.url,
           selectedPhoto.adjustment,
-          exportFormat
+          exportFormat,
+          selectedPhoto.file
         );
         downloadBlob(blob, filename);
       }
@@ -394,20 +416,60 @@ export default function App() {
     }
   }, [selectedPhoto, photos, results, exportFormat, template, showToast]);
 
-  const handleDownloadAllZip = useCallback(async () => {
-    if (results.length === 0 || isZipping || isProcessing) return;
-    setIsZipping(true);
-    setZipProgress(0);
+  const handleDownloadAllDirect = useCallback(async () => {
+    if (results.length === 0 || isSavingAll || isProcessing) return;
+    setIsSavingAll(true);
+    setSaveProgressTotal(results.length);
+    setSaveProgressCurrent(0);
     try {
-      const zipName = await downloadAllAsZip(results, exportFormat, setZipProgress);
-      showToast(`File ${zipName} siap diunduh!`);
+      const count = await downloadAllDirectly(results, exportFormat, (current, total) => {
+        setSaveProgressCurrent(current);
+        setSaveProgressTotal(total);
+      });
+      showToast(
+        count === 1
+          ? '1 foto disimpan langsung sebagai gambar!'
+          : `${count} foto dikirim ke Download/Galeri satu per satu!`
+      );
     } catch {
-      showToast('Gagal membuat file ZIP.');
+      showToast('Gagal menyimpan gambar.');
     } finally {
-      setIsZipping(false);
-      setZipProgress(0);
+      setIsSavingAll(false);
+      setSaveProgressCurrent(0);
+      setSaveProgressTotal(0);
     }
-  }, [results, isZipping, isProcessing, exportFormat, showToast]);
+  }, [results, isSavingAll, isProcessing, exportFormat, showToast]);
+
+  const handleShareAll = useCallback(async () => {
+    if (results.length === 0 || isSavingAll || isProcessing) return;
+    try {
+      const status = await shareAllImages(results, exportFormat);
+      if (status === 'shared') {
+        showToast('Gambar berhasil dibagikan untuk disimpan ke galeri!');
+      } else if (status === 'unsupported') {
+        showToast('Browser ini belum mendukung simpan via Bagikan. Gunakan Download Semua.');
+      }
+    } catch {
+      showToast('Gagal membuka menu Bagikan. Gunakan tombol Download Semua.');
+    }
+  }, [results, isSavingAll, isProcessing, exportFormat, showToast]);
+
+  const handleDownloadResultById = useCallback(
+    (photoId: string) => {
+      const idx = results.findIndex((r) => r.photoId === photoId);
+      if (idx < 0) return;
+      const target = results[idx];
+      const filename = formatProofFilename(idx + 1, target.format || exportFormat);
+      downloadBlob(target.blob, filename);
+      showToast(`Menyimpan ${filename}`);
+    },
+    [results, exportFormat, showToast]
+  );
+
+  const canShareAll = useMemo(
+    () => canShareFiles(results, exportFormat),
+    [results, exportFormat]
+  );
 
   // Re-edit a single processed result cleanly without repeating the full batch
   const handleSaveSingleEdit = useCallback(
@@ -419,7 +481,8 @@ export default function App() {
         template,
         photo.url,
         nextAdjustment,
-        exportFormat
+        exportFormat,
+        photo.file
       );
       const outputUrl = URL.createObjectURL(blob);
 
@@ -585,10 +648,14 @@ export default function App() {
             exportFormat={exportFormat}
             onExportFormatChange={setExportFormat}
             results={results}
-            isZipping={isZipping}
-            zipProgress={zipProgress}
+            isSavingAll={isSavingAll}
+            saveProgressCurrent={saveProgressCurrent}
+            saveProgressTotal={saveProgressTotal}
+            canShareAll={canShareAll}
             onDownloadSingle={() => void handleDownloadSingle()}
-            onDownloadAllZip={() => void handleDownloadAllZip()}
+            onDownloadAllDirect={() => void handleDownloadAllDirect()}
+            onShareAll={() => void handleShareAll()}
+            onDownloadResult={handleDownloadResultById}
             onReeditSelected={handleReeditSelected}
             onResetWorkspace={handleClearAll}
             onOpenCompare={(id) => setComparePhotoId(id)}
@@ -607,6 +674,7 @@ export default function App() {
       <CompareModal
         isOpen={Boolean(compareResult)}
         result={compareResult}
+        sourceFile={comparePhoto?.file}
         indexOneBased={compareIndex + 1}
         template={template}
         initialAdjustment={

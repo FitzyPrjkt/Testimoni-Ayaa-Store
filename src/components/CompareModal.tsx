@@ -18,6 +18,7 @@ import type {
 import {
   downloadBlob,
   drawTestimoniComposition,
+  loadDrawableScreenshot,
   loadImage,
 } from '../utils/canvasRenderer';
 import { formatProofFilename } from '../utils/geometry';
@@ -25,6 +26,7 @@ import { formatProofFilename } from '../utils/geometry';
 interface CompareModalProps {
   isOpen: boolean;
   result: ProcessedResult | null;
+  sourceFile?: File;
   indexOneBased: number;
   template: TemplateConfig;
   initialAdjustment: PhotoAdjustment;
@@ -39,6 +41,7 @@ type ModalView = 'edited' | 'original' | 'compare';
 export function CompareModal({
   isOpen,
   result,
+  sourceFile,
   indexOneBased,
   template,
   initialAdjustment,
@@ -69,22 +72,30 @@ export function CompareModal({
     const render = async () => {
       const canvas = previewCanvasRef.current;
       if (!canvas) return;
-      const [screenshot, frame, watermark, ornament] = await Promise.all([
-        loadImage(result.originalUrl),
-        template.frameUrl ? loadImage(template.frameUrl).catch(() => null) : Promise.resolve(null),
-        template.watermarkUrl ? loadImage(template.watermarkUrl).catch(() => null) : Promise.resolve(null),
-        template.ornamentUrl ? loadImage(template.ornamentUrl).catch(() => null) : Promise.resolve(null),
-      ]);
-      if (cancelled) return;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      drawTestimoniComposition(ctx, template, { screenshot, frame, watermark, ornament }, draft);
+      let ssLoaded: Awaited<ReturnType<typeof loadDrawableScreenshot>> | null = null;
+      try {
+        const [loadedSs, frame, watermark, ornament] = await Promise.all([
+          loadDrawableScreenshot(result.originalUrl, sourceFile),
+          template.frameUrl ? loadImage(template.frameUrl).catch(() => null) : Promise.resolve(null),
+          template.watermarkUrl ? loadImage(template.watermarkUrl).catch(() => null) : Promise.resolve(null),
+          template.ornamentUrl ? loadImage(template.ornamentUrl).catch(() => null) : Promise.resolve(null),
+        ]);
+        ssLoaded = loadedSs;
+        if (cancelled) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        drawTestimoniComposition(ctx, template, { screenshot: ssLoaded.drawable, frame, watermark, ornament }, draft);
+      } finally {
+        if (ssLoaded?.shouldClose && typeof ImageBitmap !== 'undefined' && ssLoaded.drawable instanceof ImageBitmap) {
+          ssLoaded.drawable.close();
+        }
+      }
     };
     void render();
     return () => {
       cancelled = true;
     };
-  }, [isOpen, result, view, template, draft]);
+  }, [isOpen, result, sourceFile, view, template, draft]);
 
   if (!isOpen || !result) return null;
 
